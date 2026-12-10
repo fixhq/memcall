@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"unsafe"
 
@@ -194,11 +195,19 @@ var (
 	procWerAddExcludedApplication = modwer.NewProc("WerAddExcludedApplication")
 )
 
-// DisableCoreDumps excludes the current executable from Windows Error Reporting
-// so that a crash does not generate a WER report or dump for it. It calls
-// WerAddExcludedApplication for the current user (which does not require
-// administrator rights) and returns an error if the exclusion cannot be
-// registered.
+// DisableCoreDumps excludes this program from Windows Error Reporting, so that a
+// crash does not produce a WER report or dump for it. It calls
+// WerAddExcludedApplication for the current user, which needs no administrator
+// rights, and returns an error if the exclusion cannot be registered or if WER
+// is not present on the system.
+//
+// What the call does, beyond this process:
+//
+//   - WER keeps and matches its exclusion list by executable file name, without
+//     the path. The name registered is the file name of the running program,
+//     so every program of the current user with that file name is excluded.
+//   - The entry is written to the registry under HKEY_CURRENT_USER and stays
+//     there after the process exits. WerRemoveExcludedApplication removes it.
 //
 // This is best-effort hardening, not a complete guarantee. Windows has no
 // process-wide equivalent of RLIMIT_CORE, and the exclusion does not stop WER
@@ -206,23 +215,32 @@ var (
 // full-memory minidumps — including locked, secret-holding buffers. Suppressing
 // those remains a system-policy concern outside this library.
 func DisableCoreDumps() error {
+	// Call panics when the library or the procedure cannot be loaded. Resolve
+	// it first, so a system without WER gets an error like any other failure.
+	if err := procWerAddExcludedApplication.Find(); err != nil {
+		return fmt.Errorf("<memcall> Windows Error Reporting is unavailable [Err: %w]", err)
+	}
+
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("<memcall> could not determine executable path [Err: %w]", err)
 	}
 
-	exe16, err := windows.UTF16PtrFromString(exe)
+	// Pass the file name alone. That is what the list holds and what WER
+	// matches, and it does not rely on the function removing a path itself.
+	name := filepath.Base(exe)
+	name16, err := windows.UTF16PtrFromString(name)
 	if err != nil {
-		return fmt.Errorf("<memcall> could not encode executable path [Err: %w]", err)
+		return fmt.Errorf("<memcall> could not encode executable name [Err: %w]", err)
 	}
 
 	// bAllUsers = 0 registers the exclusion for the current user only, so no
 	// administrator privileges are needed. The call returns an HRESULT; a
 	// negative value indicates failure.
-	r, _, _ := procWerAddExcludedApplication.Call(uintptr(unsafe.Pointer(exe16)), 0)
-	runtime.KeepAlive(exe16)
+	r, _, _ := procWerAddExcludedApplication.Call(uintptr(unsafe.Pointer(name16)), 0)
+	runtime.KeepAlive(name16)
 	if int32(r) < 0 {
-		return fmt.Errorf("<memcall> could not exclude process from Windows Error Reporting [HRESULT: 0x%08x]", uint32(r))
+		return fmt.Errorf("<memcall> could not exclude %s from Windows Error Reporting [HRESULT: 0x%08x, Err: %w]", name, uint32(r), windows.Errno(uint32(r)))
 	}
 
 	return nil
