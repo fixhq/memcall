@@ -16,6 +16,10 @@
 // happens to share a page: Unlock can silently make an adjacent locked secret
 // swappable (mlock is not reference-counted), and Protect can strip protection
 // from — or fault the runtime on — neighboring objects.
+//
+// Errors: a failure reported by the operating system wraps the underlying
+// errno, so callers can branch on the cause with errors.Is (for example
+// errors.Is(err, unix.ENOMEM)) instead of matching message text.
 package memcall
 
 import (

@@ -24,7 +24,7 @@ func Lock(b []byte) error {
 	}
 
 	if err := windows.VirtualLock(uintptr(_getStartPtr(b)), uintptr(len(b))); err != nil {
-		return fmt.Errorf("<memcall> could not acquire lock on %s, limit reached? [Err: %s]", _addr(b), err)
+		return fmt.Errorf("<memcall> could not acquire lock on %s, limit reached? [Err: %w]", _addr(b), err)
 	}
 
 	return nil
@@ -42,7 +42,7 @@ func Unlock(b []byte) error {
 	}
 
 	if err := windows.VirtualUnlock(uintptr(_getStartPtr(b)), uintptr(len(b))); err != nil {
-		return fmt.Errorf("<memcall> could not free lock on %s [Err: %s]", _addr(b), err)
+		return fmt.Errorf("<memcall> could not free lock on %s [Err: %w]", _addr(b), err)
 	}
 
 	return nil
@@ -53,7 +53,7 @@ func Alloc(n int) ([]byte, error) {
 	// Allocate the memory.
 	ptr, err := windows.VirtualAlloc(_zero, uintptr(n), windows.MEM_COMMIT|windows.MEM_RESERVE, windows.PAGE_READWRITE)
 	if err != nil {
-		return nil, fmt.Errorf("<memcall> could not allocate [Err: %s]", err)
+		return nil, fmt.Errorf("<memcall> could not allocate [Err: %w]", err)
 	}
 
 	// Convert this pointer to a slice.
@@ -86,7 +86,7 @@ func Free(b []byte) error {
 
 	// Free the memory back to the kernel.
 	if err := windows.VirtualFree(uintptr(_getStartPtr(b)), uintptr(0), windows.MEM_RELEASE); err != nil {
-		return fmt.Errorf("<memcall> could not deallocate %s [Err: %s]", _addr(b), err)
+		return fmt.Errorf("<memcall> could not deallocate %s [Err: %w]", _addr(b), err)
 	}
 
 	// Surface the earlier restore failure, if any, now that cleanup has run.
@@ -117,7 +117,7 @@ func Protect(b []byte, mpf MemoryProtectionFlag) error {
 
 	var oldProtect uint32
 	if err := windows.VirtualProtect(uintptr(_getStartPtr(b)), uintptr(len(b)), prot, &oldProtect); err != nil {
-		return fmt.Errorf("<memcall> could not set %d on %s [Err: %s]", prot, _addr(b), err)
+		return fmt.Errorf("<memcall> could not set %d on %s [Err: %w]", prot, _addr(b), err)
 	}
 
 	return nil
@@ -142,12 +142,12 @@ var (
 func DisableCoreDumps() error {
 	exe, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("<memcall> could not determine executable path [Err: %s]", err)
+		return fmt.Errorf("<memcall> could not determine executable path [Err: %w]", err)
 	}
 
 	exe16, err := windows.UTF16PtrFromString(exe)
 	if err != nil {
-		return fmt.Errorf("<memcall> could not encode executable path [Err: %s]", err)
+		return fmt.Errorf("<memcall> could not encode executable path [Err: %w]", err)
 	}
 
 	// bAllUsers = 0 registers the exclusion for the current user only, so no

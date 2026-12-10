@@ -24,12 +24,12 @@ func Lock(b []byte) error {
 	// failure rather than swallowing it, so a caller is never misled into
 	// believing dump-exclusion is in effect when it is not.
 	if err := unix.Madvise(b, unix.MADV_DONTDUMP); err != nil {
-		return fmt.Errorf("<memcall> could not exclude %s from core dumps [Err: %s]", _addr(b), err)
+		return fmt.Errorf("<memcall> could not exclude %s from core dumps [Err: %w]", _addr(b), err)
 	}
 
 	// Call mlock.
 	if err := unix.Mlock(b); err != nil {
-		return fmt.Errorf("<memcall> could not acquire lock on %s, limit reached? [Err: %s]", _addr(b), err)
+		return fmt.Errorf("<memcall> could not acquire lock on %s, limit reached? [Err: %w]", _addr(b), err)
 	}
 
 	return nil
@@ -47,7 +47,7 @@ func Unlock(b []byte) error {
 	}
 
 	if err := unix.Munlock(b); err != nil {
-		return fmt.Errorf("<memcall> could not free lock on %s [Err: %s]", _addr(b), err)
+		return fmt.Errorf("<memcall> could not free lock on %s [Err: %w]", _addr(b), err)
 	}
 
 	return nil
@@ -58,7 +58,7 @@ func Alloc(n int) ([]byte, error) {
 	// Allocate the memory.
 	b, err := unix.Mmap(-1, 0, n, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
 	if err != nil {
-		return nil, fmt.Errorf("<memcall> could not allocate [Err: %s]", err)
+		return nil, fmt.Errorf("<memcall> could not allocate [Err: %w]", err)
 	}
 
 	// Exclude the mapping from core dumps at allocation time. Linux mmap has no
@@ -69,7 +69,7 @@ func Alloc(n int) ([]byte, error) {
 	// hand back a dumpable buffer.
 	if err := unix.Madvise(b, unix.MADV_DONTDUMP); err != nil {
 		_ = unix.Munmap(b)
-		return nil, fmt.Errorf("<memcall> could not exclude %s from core dumps [Err: %s]", _addr(b), err)
+		return nil, fmt.Errorf("<memcall> could not exclude %s from core dumps [Err: %w]", _addr(b), err)
 	}
 
 	// Present forked children with zero-filled pages for this mapping, so a cgo
@@ -80,7 +80,7 @@ func Alloc(n int) ([]byte, error) {
 	// failure is surfaced rather than silently degrading.
 	if err := unix.Madvise(b, unix.MADV_WIPEONFORK); err != nil && !errors.Is(err, unix.EINVAL) {
 		_ = unix.Munmap(b)
-		return nil, fmt.Errorf("<memcall> could not set wipe-on-fork on %s [Err: %s]", _addr(b), err)
+		return nil, fmt.Errorf("<memcall> could not set wipe-on-fork on %s [Err: %w]", _addr(b), err)
 	}
 
 	// Wipe it just in case there is some remnant data.
@@ -109,7 +109,7 @@ func Free(b []byte) error {
 
 	// Free the memory back to the kernel.
 	if err := unix.Munmap(b); err != nil {
-		return fmt.Errorf("<memcall> could not deallocate %s [Err: %s]", _addr(b), err)
+		return fmt.Errorf("<memcall> could not deallocate %s [Err: %w]", _addr(b), err)
 	}
 
 	// Surface the earlier restore failure, if any, now that cleanup has run.
@@ -140,7 +140,7 @@ func Protect(b []byte, mpf MemoryProtectionFlag) error {
 
 	// Change the protection value of the byte slice.
 	if err := unix.Mprotect(b, prot); err != nil {
-		return fmt.Errorf("<memcall> could not set %d on %s [Err: %s]", prot, _addr(b), err)
+		return fmt.Errorf("<memcall> could not set %d on %s [Err: %w]", prot, _addr(b), err)
 	}
 
 	return nil
@@ -150,7 +150,7 @@ func Protect(b []byte, mpf MemoryProtectionFlag) error {
 func DisableCoreDumps() error {
 	// Disable core dumps.
 	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{Cur: 0, Max: 0}); err != nil {
-		return fmt.Errorf("<memcall> could not set rlimit [Err: %s]", err)
+		return fmt.Errorf("<memcall> could not set rlimit [Err: %w]", err)
 	}
 
 	return nil
