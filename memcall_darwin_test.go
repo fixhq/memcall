@@ -40,14 +40,15 @@ func TestLockRetry(t *testing.T) {
 		name       string
 		results    []error
 		wantErr    error
+		wantHint   string
 		wantCalls  int
 		wantSleeps int
 	}{
-		{name: "success first", results: []error{nil}, wantErr: nil, wantCalls: 1, wantSleeps: 0},
-		{name: "ENOMEM twice then success", results: []error{unix.ENOMEM, unix.ENOMEM, nil}, wantErr: nil, wantCalls: 3, wantSleeps: 2},
-		{name: "ENOMEM every time", results: []error{unix.ENOMEM}, wantErr: unix.ENOMEM, wantCalls: lockAttempts, wantSleeps: lockAttempts - 1},
-		{name: "EAGAIN is a limit, not retried", results: []error{unix.EAGAIN, nil}, wantErr: unix.EAGAIN, wantCalls: 1, wantSleeps: 0},
-		{name: "EPERM not retried", results: []error{unix.EPERM, nil}, wantErr: unix.EPERM, wantCalls: 1, wantSleeps: 0},
+		{name: "success first", results: []error{nil}, wantErr: nil, wantHint: "", wantCalls: 1, wantSleeps: 0},
+		{name: "ENOMEM twice then success", results: []error{unix.ENOMEM, unix.ENOMEM, nil}, wantErr: nil, wantHint: "", wantCalls: 3, wantSleeps: 2},
+		{name: "ENOMEM every time is not called a limit", results: []error{unix.ENOMEM}, wantErr: unix.ENOMEM, wantHint: "", wantCalls: lockAttempts, wantSleeps: lockAttempts - 1},
+		{name: "EAGAIN is a limit, not retried", results: []error{unix.EAGAIN, nil}, wantErr: unix.EAGAIN, wantHint: ", wire limit reached", wantCalls: 1, wantSleeps: 0},
+		{name: "EPERM not retried, not called a limit", results: []error{unix.EPERM, nil}, wantErr: unix.EPERM, wantHint: "", wantCalls: 1, wantSleeps: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls, sleeps := stubLock(t, tc.results...)
@@ -67,11 +68,12 @@ func TestLockRetry(t *testing.T) {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("Lock() = %v, want it to wrap %v", err, tc.wantErr)
 				}
-				if !strings.HasPrefix(err.Error(), "<memcall> could not acquire lock on ") {
-					t.Errorf("Lock() error text changed: %q", err)
+				want := fmt.Sprintf("<memcall> could not acquire lock on %s%s [Err: %s, attempts: %d]", _addr(b), tc.wantHint, tc.wantErr, tc.wantCalls)
+				if err.Error() != want {
+					t.Errorf("Lock() error text = %q, want %q", err, want)
 				}
-				if !strings.Contains(err.Error(), tc.wantErr.Error()) {
-					t.Errorf("Lock() error %q does not mention %q", err, tc.wantErr.Error())
+				if isLimit := strings.Contains(err.Error(), "limit"); isLimit != (tc.wantHint != "") {
+					t.Errorf("Lock() error %q mentions a limit = %t, want %t", err, isLimit, tc.wantHint != "")
 				}
 			}
 			if *calls != tc.wantCalls {

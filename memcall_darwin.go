@@ -40,6 +40,10 @@ const (
 // the first Lock error, so ENOMEM is retried up to lockAttempts times with a
 // doubling backoff. EAGAIN and every other error fail on the first attempt.
 //
+// The returned error wraps the errno and reports the number of attempts. Its
+// text says "wire limit reached" only for EAGAIN; test the cause with
+// errors.Is rather than by matching the text.
+//
 // Lock never reads or writes b, on the first attempt or between retries: mlock
 // faults the pages in itself as it wires them. Lock is therefore safe on a
 // buffer that already holds data and on one set to ReadOnly or NoAccess.
@@ -63,7 +67,13 @@ func Lock(b []byte) error {
 		delay *= 2
 	}
 
-	return fmt.Errorf("<memcall> could not acquire lock on %s, limit reached? [Err: %w, attempts: %d]", _addr(b), err, attempt)
+	// Name a wire limit only when the kernel reported one. Any other failure
+	// carries no hint, so the message never points an operator at the limits
+	// for a failure that was not a limit.
+	if errors.Is(err, unix.EAGAIN) {
+		return fmt.Errorf("<memcall> could not acquire lock on %s, wire limit reached [Err: %w, attempts: %d]", _addr(b), err, attempt)
+	}
+	return fmt.Errorf("<memcall> could not acquire lock on %s [Err: %w, attempts: %d]", _addr(b), err, attempt)
 }
 
 // Unlock is a wrapper for munlock(2).
