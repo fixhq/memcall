@@ -10,63 +10,86 @@ on:
 permissions:
   contents: read
 
-# Fail loudly if a build would need to modify go.mod/go.sum, so CI always
-# tests the committed dependency graph.
 env:
+  # Fail loudly if a build would need to modify go.mod/go.sum, so CI always
+  # tests the committed dependency graph.
   GOFLAGS: -mod=readonly
+  # The Go toolchain for every job, pinned to an exact release. Bump it here.
+  GO_VERSION: "1.27.5"
+
+# Every input is pinned: runner images by release, actions by commit, tools by
+# version. To update a runner, see the labels in the actions/runner-images
+# README. To update an action, take the commit of the release tag and keep the
+# tag in the trailing comment.
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Don't leave the repo-scoped token in .git/config after checkout.
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "stable"
+          go-version: ${{ env.GO_VERSION }}
       - name: Build
         run: |
           go version
           go build -race -v ./...
+      - name: Vet
+        run: |
+          go vet ./...
+          # The debug tag swaps in errfmt_debug.go, which no other job compiles.
+          go vet -tags memcall_debug ./...
       - name: Test
         run: go test -race -v ./...
+      - name: Test as root
+        # Root holds CAP_IPC_LOCK, so the locked-memory limit tests take their
+        # privileged branch here and their unprivileged branch in the step above.
+        run: |
+          go test -c -o memcall.test .
+          sudo ./memcall.test -test.count=1 -test.v
       - name: Bench
         run: go test -run=XXX -bench=. ./...
 
   macos:
-    runs-on: macos-latest
+    runs-on: macos-26
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Don't leave the repo-scoped token in .git/config after checkout.
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "stable"
+          go-version: ${{ env.GO_VERSION }}
       - name: Build
         run: |
           go version
           go build -race -v ./...
+      - name: Vet
+        run: go vet ./...
       - name: Test
         run: go test -race -v ./...
       - name: Bench
         run: go test -run=XXX -bench=. ./...
 
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Don't leave the repo-scoped token in .git/config after checkout.
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "stable"
+          go-version: ${{ env.GO_VERSION }}
       - name: Install MinGW (for gcc)
         # Pin the CGO toolchain by content hash instead of trusting the
         # Chocolatey feed by version. GCC 16.1.0 (winlibs, UCRT runtime); the
@@ -91,22 +114,31 @@ jobs:
         run: |
           go version
           $env:CGO_ENABLED=1; go build -race -v ./...
+      - name: Vet
+        # Alloc turns the address VirtualAlloc returns into a pointer, which
+        # vet's unsafeptr check reports. The conversion is the intended one for
+        # memory the Go runtime does not manage, so that one check is off here.
+        run: go vet -unsafeptr=false ./...
       - name: Test
         run: |
           $env:CGO_ENABLED=1; go test -race -v ./...
       - name: Bench
         run: go test -run=XXX -bench=. ./...
 
-  # Cross-compile the platform implementations that have no native CI runner,
-  # so a build break on a BSD/Solaris/AIX target is caught.
+  # Type-check the platform implementations, and their tests, that have no
+  # native CI runner, so a build break on any supported target is caught. These
+  # targets are compiled and vetted here and never executed.
   cross-compile:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
           - goos: freebsd
             goarch: amd64
+          - goos: freebsd
+            goarch: arm64
           - goos: dragonfly
             goarch: amd64
           - goos: netbsd
@@ -115,39 +147,88 @@ jobs:
             goarch: amd64
           - goos: solaris
             goarch: amd64
+          - goos: illumos
+            goarch: amd64
           - goos: aix
             goarch: ppc64
+          - goos: android
+            goarch: arm64
+          - goos: linux
+            goarch: arm64
+          # A 32-bit target, for the address arithmetic in the buffer registry.
+          - goos: linux
+            goarch: "386"
+          - goos: darwin
+            goarch: amd64
+          - goos: windows
+            goarch: arm64
+            vetflags: -unsafeptr=false
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Don't leave the repo-scoped token in .git/config after checkout.
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "stable"
+          go-version: ${{ env.GO_VERSION }}
       - name: Cross-compile (${{ matrix.goos }}/${{ matrix.goarch }})
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+        # vetflags is empty for every target but Windows; see the Vet step of
+        # the windows job for why unsafeptr is off there.
         run: |
           go version
           go build -v ./...
-          go vet ./...
+          go vet ${{ matrix.vetflags }} ./...
 
-  # Flag known-vulnerable dependencies (e.g. golang.org/x/sys) automatically.
-  govulncheck:
-    runs-on: ubuntu-latest
+  # A target with no implementation must fail to build inside memcall, with a
+  # message that says so (memcall_unsupported.go), instead of producing a
+  # package with no Lock, Alloc or Free.
+  unsupported-target:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Don't leave the repo-scoped token in .git/config after checkout.
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "stable"
+          go-version: ${{ env.GO_VERSION }}
+      - name: Build for plan9, which must fail
+        run: |
+          if output="$(GOOS=plan9 GOARCH=amd64 go build ./... 2>&1)"; then
+            echo "plan9 built, but memcall has no implementation for it"
+            exit 1
+          fi
+          case "${output}" in
+            *memcall_does_not_support_this_operating_system*)
+              echo "plan9 failed to build, naming the reason"
+              ;;
+            *)
+              echo "plan9 failed to build without naming the reason:"
+              echo "${output}"
+              exit 1
+              ;;
+          esac
+
+  # Flag known-vulnerable dependencies (e.g. golang.org/x/sys) automatically.
+  govulncheck:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Don't leave the repo-scoped token in .git/config after checkout.
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
       - name: Run govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           govulncheck ./...
