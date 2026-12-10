@@ -4,6 +4,7 @@ package memcall
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -95,6 +96,9 @@ func TestLockRetryBackoffDoubles(t *testing.T) {
 	if err := Lock(b); err == nil {
 		t.Fatal("Lock() = nil, want an error after exhausting retries")
 	}
+	if len(*sleeps) != lockAttempts-1 {
+		t.Fatalf("slept %d times (%v), want %d", len(*sleeps), *sleeps, lockAttempts-1)
+	}
 	want := lockFirstDelay
 	var total time.Duration
 	for i, d := range *sleeps {
@@ -104,8 +108,10 @@ func TestLockRetryBackoffDoubles(t *testing.T) {
 		total += d
 		want *= 2
 	}
-	if total > 31*time.Millisecond {
-		t.Errorf("total backoff %v exceeds the 31ms bound", total)
+	// A delay that doubles from lockFirstDelay over lockAttempts-1 sleeps sums
+	// to lockFirstDelay * (2^(lockAttempts-1) - 1).
+	if bound := lockFirstDelay * time.Duration(1<<(lockAttempts-1)-1); total != bound {
+		t.Errorf("total backoff = %v, want %v", total, bound)
 	}
 }
 
@@ -119,8 +125,8 @@ func TestLockRetryReportsAttempts(t *testing.T) {
 	t.Cleanup(func() { _ = Free(b) })
 
 	err = Lock(b)
-	if err == nil || !strings.Contains(err.Error(), "attempts: 6") {
-		t.Fatalf("Lock() = %v, want the attempt count in the error", err)
+	if want := fmt.Sprintf("attempts: %d]", lockAttempts); err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("Lock() = %v, want it to end with %q", err, want)
 	}
 }
 
@@ -202,7 +208,7 @@ func TestLockRetryOnProtectedBuffer(t *testing.T) {
 func TestLockRejectsUnaligned(t *testing.T) {
 	calls, _ := stubLock(t, nil)
 
-	b, err := Alloc(8192)
+	b, err := Alloc(2 * os.Getpagesize())
 	if err != nil {
 		t.Fatal(err)
 	}
