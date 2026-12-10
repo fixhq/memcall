@@ -5,6 +5,7 @@ package memcall
 import (
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -213,4 +214,99 @@ func TestFailedLockLeavesKernelStateUnchanged(t *testing.T) {
 			t.Errorf("VmLck = %d kB after Unlock, want %d kB", got, before)
 		}
 	})
+}
+
+// vmFlags returns the kernel's flags for the mapping that holds addr, as listed
+// on the VmFlags line of /proc/self/smaps. Adjacent mappings with the same
+// flags are merged by the kernel, so the mapping is found by containment, not
+// by its start address.
+func vmFlags(t *testing.T, addr uintptr) []string {
+	t.Helper()
+	smaps, err := os.ReadFile("/proc/self/smaps")
+	if err != nil {
+		t.Fatalf("read /proc/self/smaps: %v", err)
+	}
+
+	inside := false
+	for _, line := range strings.Split(string(smaps), "\n") {
+		if flags, found := strings.CutPrefix(line, "VmFlags:"); found {
+			if inside {
+				return strings.Fields(flags)
+			}
+			continue
+		}
+		// A mapping starts with a line such as "ffff8000-ffff9000 rw-p ...".
+		// The per-mapping detail lines start with a capitalized key instead.
+		bounds, _, _ := strings.Cut(line, " ")
+		low, high, found := strings.Cut(bounds, "-")
+		if !found {
+			continue
+		}
+		start, errStart := strconv.ParseUint(low, 16, 64)
+		end, errEnd := strconv.ParseUint(high, 16, 64)
+		if errStart != nil || errEnd != nil {
+			continue
+		}
+		inside = uint64(addr) >= start && uint64(addr) < end
+	}
+	t.Fatalf("no mapping in /proc/self/smaps holds %#x", addr)
+	return nil
+}
+
+// TestAllocAndLockSetKernelFlags checks, in the kernel's own view of the
+// mapping, what Alloc and Lock promise on Linux: the buffer is left out of core
+// dumps ("dd") from the moment it is allocated, a forked child gets zeros in
+// its place ("wf"), and it is locked ("lo") only between Lock and Unlock.
+func TestAllocAndLockSetKernelFlags(t *testing.T) {
+	ps := os.Getpagesize()
+	b, err := Alloc(ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Free(b) })
+	addr, _ := span(b)
+
+	// Alloc tolerates EINVAL from MADV_WIPEONFORK, which is how a kernel
+	// without it answers. Ask a scratch mapping the same question, so the
+	// flag is required exactly where the kernel has it.
+	scratch, err := unix.Mmap(-1, 0, ps, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wipeErr := unix.Madvise(scratch, unix.MADV_WIPEONFORK)
+	if err := unix.Munmap(scratch); err != nil {
+		t.Fatal(err)
+	}
+	if wipeErr != nil && !errors.Is(wipeErr, unix.EINVAL) {
+		t.Fatalf("probe madvise(MADV_WIPEONFORK) = %v", wipeErr)
+	}
+
+	flags := vmFlags(t, addr)
+	if !slices.Contains(flags, "dd") {
+		t.Errorf("after Alloc the mapping has flags %v, want dd (excluded from core dumps)", flags)
+	}
+	if wipeErr == nil {
+		if !slices.Contains(flags, "wf") {
+			t.Errorf("after Alloc the mapping has flags %v, want wf (wiped on fork)", flags)
+		}
+	} else {
+		t.Logf("this kernel has no MADV_WIPEONFORK (%v); wf is not required", wipeErr)
+	}
+	if slices.Contains(flags, "lo") {
+		t.Errorf("after Alloc the mapping has flags %v, want no lo before Lock", flags)
+	}
+
+	if err := Lock(b); err != nil {
+		t.Fatal(err)
+	}
+	if flags := vmFlags(t, addr); !slices.Contains(flags, "lo") || !slices.Contains(flags, "dd") {
+		t.Errorf("after Lock the mapping has flags %v, want lo and dd", flags)
+	}
+
+	if err := Unlock(b); err != nil {
+		t.Fatal(err)
+	}
+	if flags := vmFlags(t, addr); slices.Contains(flags, "lo") {
+		t.Errorf("after Unlock the mapping has flags %v, want no lo", flags)
+	}
 }

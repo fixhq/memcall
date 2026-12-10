@@ -3,6 +3,7 @@ package memcall
 import (
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 )
@@ -200,5 +201,66 @@ func checkLockHints(t *testing.T, cases []lockHintCase) {
 				t.Errorf("hint %q guesses with a question mark", tc.want)
 			}
 		})
+	}
+}
+
+// TestRejectsRangeStartingMidPage checks that Lock, Unlock, and Protect refuse
+// a range inside a live buffer that does not start on a page boundary, and that
+// Free refuses it as not being a whole buffer. The buffer is locked first, so
+// Unlock is refused for its alignment and not for a missing lock.
+func TestRejectsRangeStartingMidPage(t *testing.T) {
+	ps := os.Getpagesize()
+	b, err := Alloc(2 * ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := Free(b); err != nil {
+			t.Errorf("Free() = %v, want nil", err)
+		}
+	})
+	if err := Lock(b); err != nil {
+		t.Fatal(err)
+	}
+	for i := range b {
+		b[i] = 0xAA
+	}
+
+	for _, part := range []struct {
+		name string
+		b    []byte
+	}{
+		{name: "one byte in", b: b[1:]},
+		{name: "one byte before the second page", b: b[ps-1:]},
+		{name: "one byte into the second page", b: b[ps+1:]},
+	} {
+		for _, tc := range []struct {
+			call func(b []byte) error
+			name string
+			want string
+		}{
+			{name: "Lock", call: Lock, want: ErrUnaligned},
+			{name: "Unlock", call: Unlock, want: ErrUnaligned},
+			{name: "Protect NoAccess", call: func(b []byte) error { return Protect(b, NoAccess()) }, want: ErrUnaligned},
+			{name: "Protect ReadOnly", call: func(b []byte) error { return Protect(b, ReadOnly()) }, want: ErrUnaligned},
+			{name: "Free", call: Free, want: ErrNotAllocated},
+		} {
+			t.Run(tc.name+"/"+part.name, func(t *testing.T) {
+				if err := tc.call(part.b); err == nil || err.Error() != tc.want {
+					t.Errorf("got %v, want %q", err, tc.want)
+				}
+			})
+		}
+	}
+
+	// Every refusal must have left the buffer readable, writable, and locked.
+	for i := range b {
+		if b[i] != 0xAA {
+			t.Fatalf("b[%d] = %#x after the refused calls, want 0xaa", i, b[i])
+		}
+	}
+	b[0] = 0xAA
+	if !isLocked(b) {
+		t.Error("a refused call cleared the lock record")
 	}
 }
