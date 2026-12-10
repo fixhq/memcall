@@ -8,14 +8,20 @@
 // process from Windows Error Reporting but cannot prevent policy-configured
 // full-memory crash dumps. See the README for the per-platform details.
 //
-// Page granularity: Lock, Unlock, and Protect operate on whole memory pages.
-// The kernel rounds the start address down and the end up to page boundaries, so
-// these functions must only be given buffers returned by Alloc (or otherwise
-// page-aligned buffers that occupy their own dedicated pages). Passing a
-// sub-slice or a Go heap-allocated slice lets the call reach unrelated data that
-// happens to share a page: Unlock can silently make an adjacent locked secret
-// swappable (mlock is not reference-counted), and Protect can strip protection
-// from — or fault the runtime on — neighboring objects.
+// Only memory from Alloc: Lock, Unlock, and Protect operate on whole memory
+// pages, and the kernel rounds the start address down and the end up to page
+// boundaries. On memory that shares its pages with anything else, Unlock could
+// silently make a neighboring locked secret swappable (mlock is not
+// reference-counted), and Protect could strip protection from, or fault the
+// runtime on, neighboring objects. memcall therefore keeps a record of every
+// live buffer Alloc has returned and refuses the rest with ErrNotAllocated: a
+// Go heap slice, memory mapped some other way, or a buffer that was already
+// freed. Lock, Unlock, and Protect take any range inside a live Alloc buffer
+// that starts on a page boundary. Free takes only the whole buffer, once.
+//
+// The record cannot tell a stale slice from a live one when a freed buffer's
+// address and length have since been handed out again by Alloc. Do not keep a
+// slice after freeing it.
 //
 // Platform differences: the same sequence of calls does not behave the same
 // everywhere, so write to the strictest platform.
@@ -92,6 +98,13 @@ const ErrEmptyBuffer = "<memcall> buffer is empty; pass a buffer returned by All
 // of bytes.
 const ErrInvalidSize = "<memcall> allocation size must be positive"
 
+// ErrNotAllocated indicates that a buffer passed to Lock, Unlock, Protect, or
+// Free is not memory that Alloc handed out and that is still live. Lock,
+// Unlock, and Protect accept any page-aligned range inside a live Alloc buffer.
+// Free accepts only the whole buffer, exactly as Alloc returned it, and only
+// once.
+const ErrNotAllocated = "<memcall> buffer is not a live buffer from Alloc"
+
 // wipe zeroes a byte slice. Declared as a variable so the compiler cannot
 // inline the call or prove the stores are dead, preventing the zeroing
 // loop from being optimized away.
@@ -115,18 +128,28 @@ func _getStartPtr(b []byte) unsafe.Pointer {
 	return unsafe.Pointer(&_zero) // #nosec G103 -- valid pointer to zero-length region for syscalls
 }
 
-// _checkBuffer returns ErrEmptyBuffer for an empty b and ErrUnaligned unless b
-// begins on a page boundary. Lock, Unlock, and Protect act at page granularity,
-// so a non-page-aligned buffer would let the call reach unrelated data sharing
-// its first page. An empty buffer is refused rather than passed on: the
-// syscall wrappers substitute the address of a package variable for it, and
-// some kernels round that address out to the whole page it sits in.
+// _checkBuffer is the gate in front of Lock, Unlock, and Protect. It returns
+// ErrEmptyBuffer for an empty b, ErrUnaligned unless b begins on a page
+// boundary, and ErrNotAllocated unless all of b lies inside one live buffer
+// from Alloc.
+//
+// These calls act at page granularity. A buffer that starts mid-page would let
+// the call reach whatever shares its first page, and memory that Alloc did not
+// hand out may share its pages with anything. Inside an Alloc buffer the
+// rounding is harmless: every Alloc buffer has its pages to itself. An empty
+// buffer is refused rather than passed on: the syscall wrappers substitute the
+// address of a package variable for it, and some kernels round that address
+// out to the whole page it sits in.
 func _checkBuffer(b []byte) error {
 	if len(b) == 0 {
 		return errors.New(ErrEmptyBuffer)
 	}
-	if uintptr(_getStartPtr(b))%uintptr(os.Getpagesize()) != 0 {
+	start, size := span(b)
+	if start%uintptr(os.Getpagesize()) != 0 {
 		return errors.New(ErrUnaligned)
+	}
+	if !contains(start, size) {
+		return errors.New(ErrNotAllocated)
 	}
 	return nil
 }

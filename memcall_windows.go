@@ -20,10 +20,11 @@ import (
 // only a small number of pages unless it raises its working-set size with
 // SetProcessWorkingSetSize.
 //
-// b must be page-aligned and occupy its own dedicated pages — pass only buffers
-// returned by Alloc. These calls act at page granularity, so a sub-slice or a
-// heap-backed slice can disturb unrelated data sharing the same pages; see the
-// package documentation.
+// b must be a buffer from Alloc, or a range inside one that starts on a page
+// boundary. Anything else is refused: ErrNotAllocated for memory that Alloc did
+// not hand out or that has been freed, ErrUnaligned for a range that starts
+// mid-page. Lock acts on whole pages, so a range that ends mid-page also covers
+// the rest of that page, which belongs to the same buffer.
 func Lock(b []byte) error {
 	if err := _checkBuffer(b); err != nil {
 		return err
@@ -51,10 +52,11 @@ func lockHint(err error) string {
 // Unlock is a wrapper for VirtualUnlock. It fails with ERROR_NOT_LOCKED when any
 // page of b is not locked; the Unix platforms return nil in that case.
 //
-// b must be page-aligned and occupy its own dedicated pages — pass only buffers
-// returned by Alloc. Unlock acts at page granularity, so unlocking a buffer that
-// shares a page with another locked secret can silently make that secret
-// swappable; see the package documentation.
+// b must be a buffer from Alloc, or a range inside one that starts on a page
+// boundary. Anything else is refused: ErrNotAllocated for memory that Alloc did
+// not hand out or that has been freed, ErrUnaligned for a range that starts
+// mid-page. Unlock acts on whole pages, so a range that ends mid-page also covers
+// the rest of that page, which belongs to the same buffer.
 func Unlock(b []byte) error {
 	if err := _checkBuffer(b); err != nil {
 		return err
@@ -86,23 +88,41 @@ func Alloc(n int) ([]byte, error) {
 	// Wipe it just in case there is some remnant data.
 	wipe(b)
 
+	// Record the buffer as live, so the other calls accept it and nothing else.
+	register(span(b))
+
 	// Return the allocated memory.
 	return b, nil
 }
 
-// Free deallocates the byte slice specified. An empty buffer is refused with
-// ErrEmptyBuffer before anything is wiped, unlocked, or unmapped.
+// Free wipes, unlocks, and deallocates the byte slice specified. b must be a
+// whole buffer exactly as Alloc returned it. An empty buffer is refused with
+// ErrEmptyBuffer, and anything else that is not a live Alloc buffer (a
+// sub-slice, other memory, or a buffer already freed) with ErrNotAllocated. In
+// both cases nothing is wiped, unlocked, or freed.
 func Free(b []byte) error {
 	if len(b) == 0 {
 		return errors.New(ErrEmptyBuffer)
 	}
 
+	// Claim the buffer before touching it. If it is not in the registry it was
+	// not returned by Alloc, or was already freed, and wiping or freeing it
+	// could destroy memory that belongs to something else. Once it is claimed,
+	// Lock, Unlock, and Protect refuse it, so the cleanup below makes the system
+	// calls directly.
+	start, size := span(b)
+	if !take(start, size) {
+		return errors.New(ErrNotAllocated)
+	}
+
 	// Best-effort restore to read/write so the wipe below can proceed. If this
 	// fails we still wipe, unlock, and free rather than leave the secret sitting
-	// in mapped memory: a restore failure on an Alloc-returned buffer indicates
-	// caller misuse, where the pages are normally still writable. The failure is
-	// surfaced once the cleanup has run.
-	protectErr := Protect(b, ReadWrite())
+	// in mapped memory. The failure is surfaced once the cleanup has run.
+	var protectErr error
+	var oldProtect uint32
+	if err := windows.VirtualProtect(start, size, windows.PAGE_READWRITE, &oldProtect); err != nil {
+		protectErr = fmt.Errorf("<memcall> could not set %d on %s [Err: %w]", windows.PAGE_READWRITE, _addr(b), err)
+	}
 
 	// Wipe the memory region while it is still locked, closing the window in
 	// which a secret could be paged out to the pagefile between the unlock and
@@ -111,10 +131,12 @@ func Free(b []byte) error {
 
 	// Unlock the memory to release lock accounting. Ignore the error: the
 	// buffer may never have been locked, and VirtualFree releases the lock.
-	_ = Unlock(b)
+	_ = windows.VirtualUnlock(start, size)
 
 	// Free the memory back to the kernel.
-	if err := windows.VirtualFree(uintptr(_getStartPtr(b)), uintptr(0), windows.MEM_RELEASE); err != nil {
+	if err := windows.VirtualFree(start, uintptr(0), windows.MEM_RELEASE); err != nil {
+		// The region is still there, so it is still a live buffer.
+		register(start, size)
 		return fmt.Errorf("<memcall> could not deallocate %s [Err: %w]", _addr(b), err)
 	}
 
@@ -124,10 +146,11 @@ func Free(b []byte) error {
 
 // Protect modifies the memory protection flags for a specified byte slice.
 //
-// b must be page-aligned and occupy its own dedicated pages — pass only buffers
-// returned by Alloc. Protect acts at page granularity, so changing protection on
-// a sub-slice or heap-backed slice also reprotects unrelated data sharing the
-// same pages; see the package documentation.
+// b must be a buffer from Alloc, or a range inside one that starts on a page
+// boundary. Anything else is refused: ErrNotAllocated for memory that Alloc did
+// not hand out or that has been freed, ErrUnaligned for a range that starts
+// mid-page. Protect acts on whole pages, so a range that ends mid-page also covers
+// the rest of that page, which belongs to the same buffer.
 func Protect(b []byte, mpf MemoryProtectionFlag) error {
 	if err := _checkBuffer(b); err != nil {
 		return err
