@@ -236,3 +236,18 @@ func TestLockHint(t *testing.T) {
 		{name: "unrelated error", err: errors.New("unrelated"), want: ""},
 	})
 }
+
+// TestLockHonorsMemlockLimit checks, against the real kernel, that exceeding
+// RLIMIT_MEMLOCK is reported as EAGAIN with the wire-limit hint and is not
+// retried. Root is skipped: its behavior under the limit has not been checked.
+func TestLockHonorsMemlockLimit(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: the limit's effect on root is not verified on macOS")
+	}
+	ps := uint64(os.Getpagesize())
+	checkMemlockLimit(t, []memlockCase{
+		{name: "limit of zero", limit: 0, wantErr: unix.EAGAIN, wantHint: ", wire limit reached"},
+		{name: "limit of one page", limit: ps, wantErr: unix.EAGAIN, wantHint: ", wire limit reached"},
+		{name: "limit of sixteen pages", limit: 16 * ps, wantErr: nil, wantHint: ""},
+	})
+}
