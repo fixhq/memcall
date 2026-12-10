@@ -5,7 +5,6 @@ package memcall
 import (
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -18,10 +17,10 @@ var (
 	lockSleep = time.Sleep
 )
 
-// lockAttempts bounds the ENOMEM retry in Lock. Each retry re-faults the pages,
-// so a page the system reclaimed between Alloc's wipe and the wire is brought
-// back in. The backoff doubles from lockFirstDelay, so the worst case adds
-// about 31ms (1+2+4+8+16) before Lock gives up.
+// lockAttempts bounds the ENOMEM retry in Lock. mlock faults the pages in as it
+// wires them, so each retry brings back a page the system reclaimed between
+// Alloc's wipe and the wire. The backoff doubles from lockFirstDelay, so the
+// worst case adds about 31ms (1+2+4+8+16) before Lock gives up.
 const (
 	lockAttempts   = 6
 	lockFirstDelay = time.Millisecond
@@ -41,10 +40,9 @@ const (
 // the first Lock error, so ENOMEM is retried up to lockAttempts times with a
 // doubling backoff. EAGAIN and every other error fail on the first attempt.
 //
-// Between attempts Lock writes a zero to the first byte of every page of b to
-// fault the pages back in. That is safe only on a buffer that holds no data
-// yet: memguard calls Lock on a freshly Alloc'd (zeroed) buffer before it
-// writes the canary. Do not call Lock on a buffer that already holds data.
+// Lock never reads or writes b, on the first attempt or between retries: mlock
+// faults the pages in itself as it wires them. Lock is therefore safe on a
+// buffer that already holds data and on one set to ReadOnly or NoAccess.
 func Lock(b []byte) error {
 	if err := _checkAligned(b); err != nil {
 		return err
@@ -60,10 +58,6 @@ func Lock(b []byte) error {
 		}
 		if !errors.Is(err, unix.ENOMEM) || attempt == lockAttempts {
 			break
-		}
-		// Touch every page so the next mlock finds them resident.
-		for i := 0; i < len(b); i += os.Getpagesize() {
-			b[i] = 0
 		}
 		lockSleep(delay)
 		delay *= 2

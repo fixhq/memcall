@@ -4,6 +4,7 @@ package memcall
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -123,24 +124,78 @@ func TestLockRetryReportsAttempts(t *testing.T) {
 	}
 }
 
-// TestLockRetryKeepsBufferZeroed checks the page touch between attempts leaves
-// a freshly allocated buffer zeroed.
-func TestLockRetryKeepsBufferZeroed(t *testing.T) {
-	stubLock(t, unix.ENOMEM, nil)
+// TestLockRetryPreservesData checks the retry leaves every byte of a buffer
+// that already holds data untouched. The buffer spans three real pages so a
+// write to the start of any page would be caught.
+func TestLockRetryPreservesData(t *testing.T) {
+	calls, _ := stubLock(t, unix.ENOMEM, unix.ENOMEM, nil)
 
-	b, err := Alloc(3 * 4096)
+	b, err := Alloc(3 * os.Getpagesize())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = Free(b) })
 
+	for i := range b {
+		b[i] = 0xAA
+	}
+
 	if err := Lock(b); err != nil {
 		t.Fatal(err)
 	}
+	if *calls != 3 {
+		t.Fatalf("mlock called %d times, want 3 (two retries)", *calls)
+	}
 	for i := range b {
-		if b[i] != 0 {
-			t.Fatalf("b[%d] = %d after retry, want 0", i, b[i])
+		if b[i] != 0xAA {
+			t.Fatalf("b[%d] = %#x after retry, want 0xaa", i, b[i])
 		}
+	}
+}
+
+// TestLockRetryOnProtectedBuffer checks the retry does not fault on a buffer
+// that cannot be written or read, and leaves its contents intact. A write to
+// the buffer between attempts would kill the test binary here.
+func TestLockRetryOnProtectedBuffer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		flag MemoryProtectionFlag
+	}{
+		{name: "ReadOnly", flag: ReadOnly()},
+		{name: "NoAccess", flag: NoAccess()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, _ := stubLock(t, unix.ENOMEM, unix.ENOMEM, nil)
+
+			b, err := Alloc(3 * os.Getpagesize())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = Free(b) })
+
+			for i := range b {
+				b[i] = 0xAA
+			}
+			if err := Protect(b, tc.flag); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := Lock(b); err != nil {
+				t.Fatalf("Lock() = %v, want nil", err)
+			}
+			if *calls != 3 {
+				t.Fatalf("mlock called %d times, want 3 (two retries)", *calls)
+			}
+
+			if err := Protect(b, ReadWrite()); err != nil {
+				t.Fatal(err)
+			}
+			for i := range b {
+				if b[i] != 0xAA {
+					t.Fatalf("b[%d] = %#x after retry, want 0xaa", i, b[i])
+				}
+			}
+		})
 	}
 }
 
