@@ -35,6 +35,10 @@
 //   - DisableCoreDumps stops the per-process core file. It does not stop a
 //     Linux core_pattern that pipes dumps to a program, an illumos global core
 //     file, or a Windows crash dump configured by system policy.
+//   - DisableTracing is opt-in and goes further where the platform allows: on
+//     Linux and FreeBSD it stops every core dump, piped ones included, and
+//     debugger attachment by an unprivileged process; on macOS it refuses
+//     debugger attachment. Elsewhere it returns ErrUnsupported.
 //
 // Lock state: memcall records which pages of each buffer Lock has locked.
 // Unlock returns ErrNotLocked, and unlocks nothing, unless every page it is
@@ -112,6 +116,10 @@ const ErrNotAllocated = "<memcall> buffer is not a live buffer from Alloc"
 // that Lock has not locked, or that has been unlocked since. Nothing is
 // unlocked in that case.
 const ErrNotLocked = "<memcall> buffer is not locked; Unlock only what Lock has locked"
+
+// ErrUnsupported indicates that a call has no implementation on this platform.
+// Only DisableTracing returns it.
+const ErrUnsupported = "<memcall> not supported on this platform"
 
 // wipe zeroes a byte slice. Declared as a variable so the compiler cannot
 // inline the call or prove the stores are dead, preventing the zeroing

@@ -57,6 +57,7 @@ The same sequence is a runnable example in `example_test.go`.
 | `Protect(b, flag)`   | Sets `b` to `ReadWrite()`, `ReadOnly()` or `NoAccess()`. |
 | `Free(b)`            | Wipes `b`, unlocks it, and unmaps it.                    |
 | `DisableCoreDumps()` | Stops per-process core files for the whole process.      |
+| `DisableTracing()`   | Opt-in. Stops debugger attachment; see below.            |
 
 ## Rules
 
@@ -137,7 +138,7 @@ between a buffer and a core file.
 - **Linux:** a `core_pattern` that pipes dumps to a program, which is how
   systemd-coredump and apport are set up, ignores the limit this call sets.
   Buffers from `Alloc` stay out of such a dump. A secret copied anywhere else
-  does not.
+  does not. `DisableTracing` closes this.
 - **illumos:** a global core file enabled with `coreadm` is not documented as
   covered.
 - **Windows:** the call excludes the program from Windows Error Reporting. It
@@ -147,6 +148,23 @@ between a buffer and a core file.
 
 On Unix the call lowers the hard limit, so an unprivileged process cannot undo
 it, and child processes inherit it.
+
+### DisableTracing
+
+`DisableTracing` is a separate, opt-in call for a process that holds secrets
+outside `Alloc` buffers, or that does not trust other processes of the same
+user. Nothing in memcall or memguard calls it, because it also stops a
+developer attaching a debugger.
+
+| Platform         | What it does                                                                                                                                                                                                  | Checked                                                                                                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux, Android   | Marks the process not dumpable. No core dump is produced at all, including one piped to systemd-coredump or apport. An unprivileged process cannot attach with ptrace, and `/proc/<pid>/mem` belongs to root. | On kernels 7.0 and 5.4 the kernel reports the setting and the file's new owner. On 7.0, a crash reached a piped handler with `DisableCoreDumps` alone and did not with `DisableTracing`. |
+| FreeBSD (64-bit) | Disables tracing of the process: ptrace, ktrace and core dumps.                                                                                                                                               | On FreeBSD 15.1 the kernel reports tracing as disabled.                                                                                                                                  |
+| macOS, iOS       | Asks the kernel to refuse debugger attachment. It cannot be undone, and it ends a process that is already being debugged.                                                                                     | Only that the kernel accepts the request.                                                                                                                                                |
+| Everything else  | Returns `ErrUnsupported`.                                                                                                                                                                                     |                                                                                                                                                                                          |
+
+On Linux and FreeBSD the setting is reset when the process executes a new
+program.
 
 ## Differences from upstream
 
@@ -163,6 +181,8 @@ And these additions:
 - Linux gives a forked child zeros in place of a buffer.
 - macOS retries `Lock` when the kernel reports a transient failure.
 - Windows registers a Windows Error Reporting exclusion in `DisableCoreDumps`.
+- `DisableTracing`, an opt-in call that stops debugger attachment and, on
+  Linux and FreeBSD, every core dump.
 - Unsupported targets fail to build.
 
 ## License
