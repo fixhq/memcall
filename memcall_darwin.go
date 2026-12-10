@@ -5,8 +5,26 @@ package memcall
 import (
 	"errors"
 	"fmt"
+	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
+)
+
+// mlock and lockSleep are variables so the ENOMEM retry in Lock is testable
+// without real memory pressure or real sleeps.
+var (
+	mlock     = unix.Mlock
+	lockSleep = time.Sleep
+)
+
+// lockAttempts bounds the ENOMEM retry in Lock. Each retry re-faults the pages,
+// so a page the system reclaimed between Alloc's wipe and the wire is brought
+// back in. The backoff doubles from lockFirstDelay, so the worst case adds
+// about 31ms (1+2+4+8+16) before Lock gives up.
+const (
+	lockAttempts   = 6
+	lockFirstDelay = time.Millisecond
 )
 
 // Lock is a wrapper for mlock(2).
@@ -15,16 +33,43 @@ import (
 // returned by Alloc. These calls act at page granularity, so a sub-slice or a
 // heap-backed slice can disturb unrelated data sharing the same pages; see the
 // package documentation.
+//
+// XNU's mlock maps KERN_RESOURCE_SHORTAGE (a wire limit: RLIMIT_MEMLOCK,
+// vm.user_wire_limit, vm.global_user_wire_limit) to EAGAIN and every other
+// failure to ENOMEM, including a page-in that was interrupted or failed under
+// memory pressure. The latter is transient, and memguard purges its session on
+// the first Lock error, so ENOMEM is retried up to lockAttempts times with a
+// doubling backoff. EAGAIN and every other error fail on the first attempt.
+//
+// Between attempts Lock writes a zero to the first byte of every page of b to
+// fault the pages back in. That is safe only on a buffer that holds no data
+// yet: memguard calls Lock on a freshly Alloc'd (zeroed) buffer before it
+// writes the canary. Do not call Lock on a buffer that already holds data.
 func Lock(b []byte) error {
 	if err := _checkAligned(b); err != nil {
 		return err
 	}
 
-	if err := unix.Mlock(b); err != nil {
-		return fmt.Errorf("<memcall> could not acquire lock on %s, limit reached? [Err: %s]", _addr(b), err)
+	var err error
+	attempt := 0
+	delay := lockFirstDelay
+	for attempt < lockAttempts {
+		attempt++
+		if err = mlock(b); err == nil {
+			return nil
+		}
+		if !errors.Is(err, unix.ENOMEM) || attempt == lockAttempts {
+			break
+		}
+		// Touch every page so the next mlock finds them resident.
+		for i := 0; i < len(b); i += os.Getpagesize() {
+			b[i] = 0
+		}
+		lockSleep(delay)
+		delay *= 2
 	}
 
-	return nil
+	return fmt.Errorf("<memcall> could not acquire lock on %s, limit reached? [Err: %w, attempts: %d]", _addr(b), err, attempt)
 }
 
 // Unlock is a wrapper for munlock(2).

@@ -15,7 +15,7 @@
 // sub-slice or a Go heap-allocated slice lets the call reach unrelated data that
 // happens to share a page: Unlock can silently make an adjacent locked secret
 // swappable (mlock is not reference-counted), and Protect can strip protection
-// from — or fault the runtime on — neighbouring objects.
+// from — or fault the runtime on — neighboring objects.
 package memcall
 
 import (
@@ -61,7 +61,7 @@ const ErrUnaligned = "<memcall> buffer is not page-aligned; pass a buffer return
 
 // wipe zeroes a byte slice. Declared as a variable so the compiler cannot
 // inline the call or prove the stores are dead, preventing the zeroing
-// loop from being optimised away.
+// loop from being optimized away.
 var wipe = func(buf []byte) {
 	for i := range buf {
 		buf[i] = 0
