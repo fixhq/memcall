@@ -1,4 +1,4 @@
-//go:build !windows && !darwin && !openbsd && !freebsd && !aix && !netbsd && !solaris && !dragonfly
+//go:build linux
 
 package memcall
 
