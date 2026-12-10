@@ -19,7 +19,7 @@ import (
 // heap-backed slice can disturb unrelated data sharing the same pages; see the
 // package documentation.
 func Lock(b []byte) error {
-	if err := _checkAligned(b); err != nil {
+	if err := _checkBuffer(b); err != nil {
 		return err
 	}
 
@@ -37,7 +37,7 @@ func Lock(b []byte) error {
 // shares a page with another locked secret can silently make that secret
 // swappable; see the package documentation.
 func Unlock(b []byte) error {
-	if err := _checkAligned(b); err != nil {
+	if err := _checkBuffer(b); err != nil {
 		return err
 	}
 
@@ -48,8 +48,13 @@ func Unlock(b []byte) error {
 	return nil
 }
 
-// Alloc allocates a byte slice of length n and returns it.
+// Alloc allocates a byte slice of length n and returns it. n must be positive;
+// any other size is refused with ErrInvalidSize before the kernel is asked.
 func Alloc(n int) ([]byte, error) {
+	if n <= 0 {
+		return nil, errors.New(ErrInvalidSize)
+	}
+
 	// Allocate the memory.
 	ptr, err := windows.VirtualAlloc(_zero, uintptr(n), windows.MEM_COMMIT|windows.MEM_RESERVE, windows.PAGE_READWRITE)
 	if err != nil {
@@ -66,8 +71,13 @@ func Alloc(n int) ([]byte, error) {
 	return b, nil
 }
 
-// Free deallocates the byte slice specified.
+// Free deallocates the byte slice specified. An empty buffer is refused with
+// ErrEmptyBuffer before anything is wiped, unlocked, or unmapped.
 func Free(b []byte) error {
+	if len(b) == 0 {
+		return errors.New(ErrEmptyBuffer)
+	}
+
 	// Best-effort restore to read/write so the wipe below can proceed. If this
 	// fails we still wipe, unlock, and free rather than leave the secret sitting
 	// in mapped memory: a restore failure on an Alloc-returned buffer indicates
@@ -100,7 +110,7 @@ func Free(b []byte) error {
 // a sub-slice or heap-backed slice also reprotects unrelated data sharing the
 // same pages; see the package documentation.
 func Protect(b []byte, mpf MemoryProtectionFlag) error {
-	if err := _checkAligned(b); err != nil {
+	if err := _checkBuffer(b); err != nil {
 		return err
 	}
 

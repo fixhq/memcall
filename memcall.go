@@ -17,6 +17,10 @@
 // swappable (mlock is not reference-counted), and Protect can strip protection
 // from — or fault the runtime on — neighboring objects.
 //
+// Empty input is refused: Lock, Unlock, Protect, and Free return ErrEmptyBuffer
+// for a nil or zero-length buffer, and Alloc returns ErrInvalidSize for a size
+// that is not positive. None of them reaches the kernel.
+//
 // Errors: a failure reported by the operating system wraps the underlying
 // errno, so callers can branch on the cause with errors.Is (for example
 // errors.Is(err, unix.ENOMEM)) instead of matching message text.
@@ -63,6 +67,16 @@ const ErrInvalidFlag = "<memcall> memory protection flag is undefined"
 // memcall rejects it rather than corrupt a bystander mapping.
 const ErrUnaligned = "<memcall> buffer is not page-aligned; pass a buffer returned by Alloc"
 
+// ErrEmptyBuffer indicates that a nil or zero-length buffer was passed to Lock,
+// Unlock, Protect, or Free. There is no memory to act on, so memcall refuses
+// the call before any syscall instead of reporting a success that covers
+// nothing.
+const ErrEmptyBuffer = "<memcall> buffer is empty; pass a buffer returned by Alloc"
+
+// ErrInvalidSize indicates that Alloc was asked for zero or a negative number
+// of bytes.
+const ErrInvalidSize = "<memcall> allocation size must be positive"
+
 // wipe zeroes a byte slice. Declared as a variable so the compiler cannot
 // inline the call or prove the stores are dead, preventing the zeroing
 // loop from being optimized away.
@@ -86,13 +100,15 @@ func _getStartPtr(b []byte) unsafe.Pointer {
 	return unsafe.Pointer(&_zero) // #nosec G103 -- valid pointer to zero-length region for syscalls
 }
 
-// _checkAligned returns ErrUnaligned unless b begins on a page boundary. Lock,
-// Unlock, and Protect act at page granularity, so a non-page-aligned buffer
-// would let the call reach unrelated data sharing its first page. Empty buffers
-// span no pages and are always accepted.
-func _checkAligned(b []byte) error {
+// _checkBuffer returns ErrEmptyBuffer for an empty b and ErrUnaligned unless b
+// begins on a page boundary. Lock, Unlock, and Protect act at page granularity,
+// so a non-page-aligned buffer would let the call reach unrelated data sharing
+// its first page. An empty buffer is refused rather than passed on: the
+// syscall wrappers substitute the address of a package variable for it, and
+// some kernels round that address out to the whole page it sits in.
+func _checkBuffer(b []byte) error {
 	if len(b) == 0 {
-		return nil
+		return errors.New(ErrEmptyBuffer)
 	}
 	if uintptr(_getStartPtr(b))%uintptr(os.Getpagesize()) != 0 {
 		return errors.New(ErrUnaligned)

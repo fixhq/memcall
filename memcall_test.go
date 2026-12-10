@@ -2,6 +2,7 @@ package memcall
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -88,8 +89,64 @@ func TestFreeEmpty(t *testing.T) {
 					t.Errorf("Free(%s) panicked: %v", tc.name, r)
 				}
 			}()
-			if err := Free(tc.buf); err == nil {
-				t.Errorf("Free(%s) returned nil, expected an error", tc.name)
+			if err := Free(tc.buf); err == nil || err.Error() != ErrEmptyBuffer {
+				t.Errorf("Free(%s) = %v, want %q", tc.name, err, ErrEmptyBuffer)
+			}
+		})
+	}
+}
+
+// TestEmptyBuffer checks that every call taking a buffer refuses an empty one
+// with ErrEmptyBuffer, so none of them reaches the kernel with the address of
+// a package variable.
+func TestEmptyBuffer(t *testing.T) {
+	for _, buf := range []struct {
+		name string
+		b    []byte
+	}{
+		{name: "nil", b: nil},
+		{name: "empty", b: []byte{}},
+	} {
+		for _, tc := range []struct {
+			name string
+			call func(b []byte) error
+		}{
+			{name: "Lock", call: Lock},
+			{name: "Unlock", call: Unlock},
+			{name: "Protect NoAccess", call: func(b []byte) error { return Protect(b, NoAccess()) }},
+			{name: "Protect ReadOnly", call: func(b []byte) error { return Protect(b, ReadOnly()) }},
+			{name: "Protect ReadWrite", call: func(b []byte) error { return Protect(b, ReadWrite()) }},
+			{name: "Protect invalid flag", call: func(b []byte) error { return Protect(b, MemoryProtectionFlag{flag: 4}) }},
+			{name: "Free", call: Free},
+		} {
+			t.Run(tc.name+"/"+buf.name, func(t *testing.T) {
+				if err := tc.call(buf.b); err == nil || err.Error() != ErrEmptyBuffer {
+					t.Errorf("got %v, want %q", err, ErrEmptyBuffer)
+				}
+			})
+		}
+	}
+}
+
+// TestAllocInvalidSize checks that Alloc refuses a size that is not positive
+// with ErrInvalidSize and hands back no buffer.
+func TestAllocInvalidSize(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		n    int
+	}{
+		{name: "zero", n: 0},
+		{name: "negative", n: -1},
+		{name: "most negative", n: math.MinInt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := Alloc(tc.n)
+			if err == nil || err.Error() != ErrInvalidSize {
+				t.Errorf("Alloc(%d) error = %v, want %q", tc.n, err, ErrInvalidSize)
+			}
+			if b != nil {
+				t.Errorf("Alloc(%d) returned a buffer of length %d, want nil", tc.n, len(b))
+				_ = Free(b)
 			}
 		})
 	}
