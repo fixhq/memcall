@@ -40,8 +40,10 @@ func Lock(b []byte) error {
 }
 
 // lockHint returns text naming the cause of a failed lock, for the errors
-// whose meaning mlock(2) on Linux documents, and "" for every other error.
-// EAGAIN is documented without a cause, so it gets no hint. The hint is for a
+// whose meaning is known on Linux, and "" for every other error. ENOMEM has
+// three causes documented in mlock(2) and a fourth that is not: the kernel also
+// returns it for a range it cannot fault in, which is what a NoAccess buffer
+// is. EAGAIN is documented without a cause, so it gets no hint. The hint is for a
 // person reading the message; code should test the wrapped error with
 // errors.Is.
 func lockHint(err error) string {
@@ -49,7 +51,7 @@ func lockHint(err error) string {
 	case errors.Is(err, unix.EPERM):
 		return ", the process needs CAP_IPC_LOCK"
 	case errors.Is(err, unix.ENOMEM):
-		return ", RLIMIT_MEMLOCK reached, range not mapped, or too many mappings"
+		return ", RLIMIT_MEMLOCK reached, range not mapped or not accessible, or too many mappings"
 	}
 	return ""
 }
