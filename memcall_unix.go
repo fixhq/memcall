@@ -29,10 +29,25 @@ func Lock(b []byte) error {
 
 	// Call mlock.
 	if err := unix.Mlock(b); err != nil {
-		return fmt.Errorf("<memcall> could not acquire lock on %s, limit reached? [Err: %w]", _addr(b), err)
+		return fmt.Errorf("<memcall> could not acquire lock on %s%s [Err: %w]", _addr(b), lockHint(err), err)
 	}
 
 	return nil
+}
+
+// lockHint returns text naming the cause of a failed lock, for the errors
+// whose meaning mlock(2) on Linux documents, and "" for every other error.
+// EAGAIN is documented without a cause, so it gets no hint. The hint is for a
+// person reading the message; code should test the wrapped error with
+// errors.Is.
+func lockHint(err error) string {
+	switch {
+	case errors.Is(err, unix.EPERM):
+		return ", the process needs CAP_IPC_LOCK"
+	case errors.Is(err, unix.ENOMEM):
+		return ", RLIMIT_MEMLOCK reached, range not mapped, or too many mappings"
+	}
+	return ""
 }
 
 // Unlock is a wrapper for munlock(2).

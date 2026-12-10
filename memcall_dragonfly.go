@@ -29,10 +29,25 @@ func Lock(b []byte) error {
 
 	// Call mlock.
 	if err := unix.Mlock(b); err != nil {
-		return fmt.Errorf("<memcall> could not acquire lock on %s, limit reached? [Err: %w]", _addr(b), err)
+		return fmt.Errorf("<memcall> could not acquire lock on %s%s [Err: %w]", _addr(b), lockHint(err), err)
 	}
 
 	return nil
+}
+
+// lockHint returns text naming the cause of a failed lock, for the errors
+// whose meaning mlock(2) on DragonFly documents, and "" for every other error.
+// ENOMEM is never a limit there (range not allocated, or a page fault error),
+// so it gets no hint. The hint is for a person reading the message; code
+// should test the wrapped error with errors.Is.
+func lockHint(err error) string {
+	switch {
+	case errors.Is(err, unix.EPERM):
+		return ", the caller is not root"
+	case errors.Is(err, unix.EAGAIN):
+		return ", locked-memory limit reached"
+	}
+	return ""
 }
 
 // Unlock is a wrapper for unix.Munlock().

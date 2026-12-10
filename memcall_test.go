@@ -168,3 +168,37 @@ func TestGetStartPtr(t *testing.T) {
 		t.Error("Formatted start pointer error is", str)
 	}
 }
+
+// lockHintCase is one row of a platform's lockHint table.
+type lockHintCase struct {
+	err  error
+	name string
+	want string
+}
+
+// checkLockHints runs a platform's lockHint rows. Each error is checked bare
+// and wrapped, because Lock's callers may wrap it again. A hint must read as a
+// statement that continues the message: it starts with ", " and never guesses
+// with a question mark.
+func checkLockHints(t *testing.T, cases []lockHintCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := lockHint(tc.err); got != tc.want {
+				t.Errorf("lockHint(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+			if tc.err != nil {
+				wrapped := fmt.Errorf("wrapped: %w", tc.err)
+				if got := lockHint(wrapped); got != tc.want {
+					t.Errorf("lockHint(wrapped %v) = %q, want %q", tc.err, got, tc.want)
+				}
+			}
+			if tc.want != "" && !strings.HasPrefix(tc.want, ", ") {
+				t.Errorf("hint %q does not start with %q", tc.want, ", ")
+			}
+			if strings.Contains(tc.want, "?") {
+				t.Errorf("hint %q guesses with a question mark", tc.want)
+			}
+		})
+	}
+}

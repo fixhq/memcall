@@ -24,10 +24,22 @@ func Lock(b []byte) error {
 	}
 
 	if err := windows.VirtualLock(uintptr(_getStartPtr(b)), uintptr(len(b))); err != nil {
-		return fmt.Errorf("<memcall> could not acquire lock on %s, limit reached? [Err: %w]", _addr(b), err)
+		return fmt.Errorf("<memcall> could not acquire lock on %s%s [Err: %w]", _addr(b), lockHint(err), err)
 	}
 
 	return nil
+}
+
+// lockHint returns text naming the cause of a failed lock, for the errors
+// whose meaning VirtualLock documents, and "" for every other error. Microsoft
+// documents no error code for VirtualLock, so only an error whose own name
+// states the cause gets a hint. The hint is for a person reading the message;
+// code should test the wrapped error with errors.Is.
+func lockHint(err error) string {
+	if errors.Is(err, windows.ERROR_WORKING_SET_QUOTA) {
+		return ", working-set quota reached; see SetProcessWorkingSetSize"
+	}
+	return ""
 }
 
 // Unlock is a wrapper for windows.VirtualUnlock()

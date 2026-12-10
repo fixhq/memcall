@@ -67,13 +67,19 @@ func Lock(b []byte) error {
 		delay *= 2
 	}
 
-	// Name a wire limit only when the kernel reported one. Any other failure
-	// carries no hint, so the message never points an operator at the limits
-	// for a failure that was not a limit.
+	return fmt.Errorf("<memcall> could not acquire lock on %s%s [Err: %w, attempts: %d]", _addr(b), lockHint(err), err, attempt)
+}
+
+// lockHint returns text naming the cause of a failed lock, for the errors
+// whose meaning mlock(2) on XNU documents, and "" for every other error.
+// ENOMEM is every other failure there, so it gets no hint. The hint is for a
+// person reading the message; code should test the wrapped error with
+// errors.Is.
+func lockHint(err error) string {
 	if errors.Is(err, unix.EAGAIN) {
-		return fmt.Errorf("<memcall> could not acquire lock on %s, wire limit reached [Err: %w, attempts: %d]", _addr(b), err, attempt)
+		return ", wire limit reached"
 	}
-	return fmt.Errorf("<memcall> could not acquire lock on %s [Err: %w, attempts: %d]", _addr(b), err, attempt)
+	return ""
 }
 
 // Unlock is a wrapper for munlock(2).

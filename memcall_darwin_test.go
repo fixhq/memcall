@@ -223,3 +223,16 @@ func TestLockRejectsUnaligned(t *testing.T) {
 		t.Errorf("mlock called %d times on an unaligned buffer, want 0", *calls)
 	}
 }
+
+// TestLockHint checks the hint for each error this platform documents, and
+// that every other error gets none.
+func TestLockHint(t *testing.T) {
+	checkLockHints(t, []lockHintCase{
+		{name: "EAGAIN is a wire limit", err: unix.EAGAIN, want: ", wire limit reached"},
+		{name: "ENOMEM is not a limit", err: unix.ENOMEM, want: ""},
+		{name: "EPERM is not documented", err: unix.EPERM, want: ""},
+		{name: "EINVAL", err: unix.EINVAL, want: ""},
+		{name: "nil", err: nil, want: ""},
+		{name: "unrelated error", err: errors.New("unrelated"), want: ""},
+	})
+}
