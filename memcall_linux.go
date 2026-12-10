@@ -9,7 +9,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Lock is a wrapper for mlock(2), with extra precautions.
+// Lock is a wrapper for mlock(2). It first excludes the mapping from core dumps
+// with MADV_DONTDUMP and fails if that is refused.
+//
+// Linux refuses to lock a buffer set to NoAccess (mlock returns ENOMEM), so lock
+// a buffer before protecting it.
 //
 // b must be page-aligned and occupy its own dedicated pages — pass only buffers
 // returned by Alloc. These calls act at page granularity, so a sub-slice or a
@@ -171,7 +175,15 @@ func Protect(b []byte, mpf MemoryProtectionFlag) error {
 	return nil
 }
 
-// DisableCoreDumps disables core dumps on Unix systems.
+// DisableCoreDumps sets the RLIMIT_CORE soft and hard limits to zero, so no
+// per-process core file is written for this process or for a child that
+// inherits the limit. An unprivileged process cannot raise the hard limit again.
+//
+// The limit does not apply when the system pipes core dumps to a program (a
+// core_pattern that starts with "|", as systemd-coredump and apport set up):
+// core(5) says RLIMIT_CORE is then ignored and the handler decides what to
+// keep. Buffers returned by Alloc stay out of such a dump because they are
+// marked MADV_DONTDUMP. A secret copied anywhere else does not.
 func DisableCoreDumps() error {
 	// Disable core dumps.
 	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{Cur: 0, Max: 0}); err != nil {

@@ -9,7 +9,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Lock is a wrapper for mlock(2), with extra precautions.
+// Lock is a wrapper for mlock(2).
+//
+// NetBSD cannot exclude a single mapping from core dumps, so Lock keeps b out of
+// swap only; call DisableCoreDumps as well.
 //
 // b must be page-aligned and occupy its own dedicated pages — pass only buffers
 // returned by Alloc. These calls act at page granularity, so a sub-slice or a
@@ -142,7 +145,9 @@ func Protect(b []byte, mpf MemoryProtectionFlag) error {
 	return nil
 }
 
-// DisableCoreDumps disables core dumps on Unix systems.
+// DisableCoreDumps sets the RLIMIT_CORE soft and hard limits to zero, so no
+// per-process core file is written for this process or for a child that
+// inherits the limit. An unprivileged process cannot raise the hard limit again.
 func DisableCoreDumps() error {
 	// Disable core dumps.
 	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{Cur: 0, Max: 0}); err != nil {

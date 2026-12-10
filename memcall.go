@@ -17,6 +17,21 @@
 // swappable (mlock is not reference-counted), and Protect can strip protection
 // from — or fault the runtime on — neighboring objects.
 //
+// Platform differences: the same sequence of calls does not behave the same
+// everywhere, so write to the strictest platform.
+//
+//   - Lock on a buffer set to NoAccess fails on Linux (ENOMEM) and on Windows,
+//     and succeeds on macOS. Lock a buffer before protecting it.
+//   - Unlock on a buffer that is not locked returns nil on the Unix platforms
+//     and an error (ERROR_NOT_LOCKED) on Windows. Unlock only what was locked.
+//   - Lock needs root on AIX and, by its manual, on DragonFly, and the
+//     PRIV_PROC_LOCK_MEMORY privilege on Solaris. Elsewhere an unprivileged
+//     process may lock up to a limit: RLIMIT_MEMLOCK on the Unix platforms, a
+//     small working-set quota on Windows.
+//   - DisableCoreDumps stops the per-process core file. It does not stop a
+//     Linux core_pattern that pipes dumps to a program, an illumos global core
+//     file, or a Windows crash dump configured by system policy.
+//
 // Empty input is refused: Lock, Unlock, Protect, and Free return ErrEmptyBuffer
 // for a nil or zero-length buffer, and Alloc returns ErrInvalidSize for a size
 // that is not positive. None of them reaches the kernel.

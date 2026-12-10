@@ -12,7 +12,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Lock is a wrapper for windows.VirtualLock()
+// Lock is a wrapper for VirtualLock.
+//
+// Windows cannot exclude a single mapping from crash dumps, so Lock keeps b out
+// of the pagefile only; call DisableCoreDumps as well. VirtualLock refuses pages
+// set to NoAccess, so lock a buffer before protecting it. A process may lock
+// only a small number of pages unless it raises its working-set size with
+// SetProcessWorkingSetSize.
 //
 // b must be page-aligned and occupy its own dedicated pages — pass only buffers
 // returned by Alloc. These calls act at page granularity, so a sub-slice or a
@@ -42,7 +48,8 @@ func lockHint(err error) string {
 	return ""
 }
 
-// Unlock is a wrapper for windows.VirtualUnlock()
+// Unlock is a wrapper for VirtualUnlock. It fails with ERROR_NOT_LOCKED when any
+// page of b is not locked; the Unix platforms return nil in that case.
 //
 // b must be page-aligned and occupy its own dedicated pages — pass only buffers
 // returned by Alloc. Unlock acts at page granularity, so unlocking a buffer that
