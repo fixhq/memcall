@@ -28,8 +28,6 @@
 //
 //   - Lock on a buffer set to NoAccess fails on Linux (ENOMEM) and on Windows,
 //     and succeeds on macOS. Lock a buffer before protecting it.
-//   - Unlock on a buffer that is not locked returns nil on the Unix platforms
-//     and an error (ERROR_NOT_LOCKED) on Windows. Unlock only what was locked.
 //   - Lock needs root on AIX and, by its manual, on DragonFly, and the
 //     PRIV_PROC_LOCK_MEMORY privilege on Solaris. Elsewhere an unprivileged
 //     process may lock up to a limit: RLIMIT_MEMLOCK on the Unix platforms, a
@@ -37,6 +35,11 @@
 //   - DisableCoreDumps stops the per-process core file. It does not stop a
 //     Linux core_pattern that pipes dumps to a program, an illumos global core
 //     file, or a Windows crash dump configured by system policy.
+//
+// Lock state: memcall records which pages of each buffer Lock has locked.
+// Unlock returns ErrNotLocked, and unlocks nothing, unless every page it is
+// given is on that record. This is the same on every platform. Locks are not
+// counted, so one Unlock undoes any number of Lock calls on the same pages.
 //
 // Empty input is refused: Lock, Unlock, Protect, and Free return ErrEmptyBuffer
 // for a nil or zero-length buffer, and Alloc returns ErrInvalidSize for a size
@@ -104,6 +107,11 @@ const ErrInvalidSize = "<memcall> allocation size must be positive"
 // Free accepts only the whole buffer, exactly as Alloc returned it, and only
 // once.
 const ErrNotAllocated = "<memcall> buffer is not a live buffer from Alloc"
+
+// ErrNotLocked indicates that Unlock was given a range with at least one page
+// that Lock has not locked, or that has been unlocked since. Nothing is
+// unlocked in that case.
+const ErrNotLocked = "<memcall> buffer is not locked; Unlock only what Lock has locked"
 
 // wipe zeroes a byte slice. Declared as a variable so the compiler cannot
 // inline the call or prove the stores are dead, preventing the zeroing

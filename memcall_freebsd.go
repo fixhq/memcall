@@ -34,6 +34,9 @@ func Lock(b []byte) error {
 		return fmt.Errorf("<memcall> could not acquire lock on %s%s [Err: %w]", _addr(b), lockHint(err), err)
 	}
 
+	// Record the pages as locked, so Unlock will accept them.
+	markLocked(b)
+
 	return nil
 }
 
@@ -59,14 +62,26 @@ func lockHint(err error) string {
 // not hand out or that has been freed, ErrUnaligned for a range that starts
 // mid-page. Unlock acts on whole pages, so a range that ends mid-page also covers
 // the rest of that page, which belongs to the same buffer.
+//
+// Every page of b must have been locked by Lock and not unlocked since.
+// Otherwise Unlock returns ErrNotLocked and unlocks nothing. Locks are not
+// counted: one Unlock undoes any number of Lock calls on the same pages.
 func Unlock(b []byte) error {
 	if err := _checkBuffer(b); err != nil {
 		return err
 	}
 
+	// Unlock only what Lock has locked. Every page of b must be on record as
+	// locked; otherwise nothing is unlocked.
+	if !isLocked(b) {
+		return errors.New(ErrNotLocked)
+	}
+
 	if err := unix.Munlock(b); err != nil {
 		return fmt.Errorf("<memcall> could not free lock on %s [Err: %w]", _addr(b), err)
 	}
+
+	markUnlocked(b)
 
 	return nil
 }

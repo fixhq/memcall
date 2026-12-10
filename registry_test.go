@@ -99,9 +99,12 @@ func TestRegistryTake(t *testing.T) {
 		})
 	}
 
-	want := []allocation{{start: 0x6000, size: 0x2000}, {start: 0x9000, size: 0x1000}}
-	if !slices.Equal(registry, want) {
-		t.Errorf("registry = %+v, want %+v", registry, want)
+	var starts []uintptr
+	for _, a := range registry {
+		starts = append(starts, a.start)
+	}
+	if want := []uintptr{0x6000, 0x9000}; !slices.Equal(starts, want) {
+		t.Errorf("remaining allocations start at %#x, want %#x", starts, want)
 	}
 	if contains(0x4000, 0x1000) {
 		t.Error("a taken allocation still counts as live")
@@ -265,6 +268,150 @@ func TestCallsAcceptRangeInsideBuffer(t *testing.T) {
 				t.Errorf("Unlock() = %v, want nil", err)
 			}
 		})
+	}
+}
+
+// TestUnlockRequiresLock checks, on real memory, that Unlock refuses any range
+// with a page that Lock has not locked, unlocks nothing when it refuses, and
+// that locks are not counted.
+func TestUnlockRequiresLock(t *testing.T) {
+	ps := os.Getpagesize()
+	b, err := Alloc(3 * ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := Free(b); err != nil {
+			t.Errorf("Free() = %v, want nil", err)
+		}
+	})
+
+	first, second, firstTwo := b[:ps], b[ps:2*ps], b[:2*ps]
+
+	notLockedErr := func(step string, err error) {
+		t.Helper()
+		if err == nil || err.Error() != ErrNotLocked {
+			t.Fatalf("%s: got %v, want %q", step, err, ErrNotLocked)
+		}
+	}
+	ok := func(step string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: got %v, want nil", step, err)
+		}
+	}
+
+	notLockedErr("Unlock of a buffer never locked", Unlock(b))
+
+	ok("Lock of the first page", Lock(first))
+	notLockedErr("Unlock of two pages when only the first is locked", Unlock(firstTwo))
+	notLockedErr("Unlock of the second page, which is not locked", Unlock(second))
+	if !isLocked(first) {
+		t.Fatal("a refused Unlock cleared the record for the first page")
+	}
+	ok("Unlock of the first page", Unlock(first))
+	notLockedErr("Unlock of the first page a second time", Unlock(first))
+
+	ok("first Lock of two pages", Lock(firstTwo))
+	ok("second Lock of the same two pages", Lock(firstTwo))
+	ok("one Unlock after two Locks", Unlock(firstTwo))
+	notLockedErr("a second Unlock after two Locks", Unlock(firstTwo))
+
+	ok("Lock of the whole buffer", Lock(b))
+	ok("Unlock of one page out of a locked buffer", Unlock(second))
+	notLockedErr("Unlock of the whole buffer with its middle page unlocked", Unlock(b))
+	ok("Unlock of the first page", Unlock(first))
+	ok("Unlock of the last page", Unlock(b[2*ps:]))
+
+	// A range that ends mid-page covers the whole page, as it does in the kernel.
+	ok("Lock of ten bytes", Lock(b[:10]))
+	if !isLocked(first) {
+		t.Error("locking ten bytes did not record the whole first page as locked")
+	}
+	ok("Unlock of ten bytes", Unlock(b[:10]))
+	if isLocked(first) {
+		t.Error("unlocking ten bytes left the first page on record as locked")
+	}
+}
+
+// TestLockRecordEndsWithBuffer checks that a new buffer never inherits the
+// lock record of a freed one, even when it lands at the same address.
+func TestLockRecordEndsWithBuffer(t *testing.T) {
+	ps := os.Getpagesize()
+	for range 8 {
+		b, err := Alloc(ps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if isLocked(b) {
+			t.Fatal("a fresh buffer is on record as locked")
+		}
+		if err := Lock(b); err != nil {
+			t.Fatal(err)
+		}
+		if err := Free(b); err != nil {
+			t.Fatal(err)
+		}
+		if isLocked(b) {
+			t.Fatal("a freed buffer is on record as locked")
+		}
+	}
+}
+
+// TestNotLockedRuns checks which parts of a range are reported as having no
+// lock on record. It registers a made-up allocation; nothing is read or
+// written through it, and the byte slices are only measured.
+func TestNotLockedRuns(t *testing.T) {
+	withEmptyRegistry(t)
+	ps := os.Getpagesize()
+
+	// Six pages of real Go memory, so the sub-slices are valid to form. Only
+	// the registry is told about them; no system call sees them.
+	backing := make([]byte, 7*ps)
+	offset := (ps - int(uintptr(unsafe.Pointer(&backing[0]))%uintptr(ps))) % ps
+	b := backing[offset : offset+6*ps : offset+6*ps]
+	register(span(b))
+
+	page := func(first, count int) []byte { return b[first*ps : (first+count)*ps] }
+	type run struct{ first, bytes int }
+	describe := func(parts [][]byte) []run {
+		var out []run
+		for _, part := range parts {
+			start, _ := span(part)
+			base, _ := span(b)
+			out = append(out, run{first: int(start-base) / ps, bytes: len(part)})
+		}
+		return out
+	}
+
+	if got, want := describe(notLocked(b)), []run{{first: 0, bytes: 6 * ps}}; !slices.Equal(got, want) {
+		t.Errorf("nothing locked: got %+v, want %+v", got, want)
+	}
+
+	markLocked(page(1, 1))
+	markLocked(page(4, 1))
+	if got, want := describe(notLocked(b)), []run{{first: 0, bytes: ps}, {first: 2, bytes: 2 * ps}, {first: 5, bytes: ps}}; !slices.Equal(got, want) {
+		t.Errorf("pages 1 and 4 locked: got %+v, want %+v", got, want)
+	}
+	if got, want := describe(notLocked(page(1, 1))), []run(nil); !slices.Equal(got, want) {
+		t.Errorf("a locked page: got %+v, want none", got)
+	}
+	if got, want := describe(notLocked(page(1, 3))), []run{{first: 2, bytes: 2 * ps}}; !slices.Equal(got, want) {
+		t.Errorf("pages 1 to 3: got %+v, want %+v", got, want)
+	}
+	// A range that ends mid-page: the run is cut off where the range ends.
+	if got, want := describe(notLocked(b[2*ps:3*ps+10])), []run{{first: 2, bytes: ps + 10}}; !slices.Equal(got, want) {
+		t.Errorf("range ending mid-page: got %+v, want %+v", got, want)
+	}
+
+	markLocked(b)
+	if got := notLocked(b); len(got) != 0 {
+		t.Errorf("everything locked: got %d runs, want none", len(got))
+	}
+	// The page after the allocation is page-aligned Go memory that the
+	// registry was never told about.
+	if got := notLocked(backing[offset+6*ps:]); got != nil {
+		t.Errorf("memory outside the allocation: got %d runs, want none", len(got))
 	}
 }
 

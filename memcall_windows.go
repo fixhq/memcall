@@ -34,6 +34,9 @@ func Lock(b []byte) error {
 		return fmt.Errorf("<memcall> could not acquire lock on %s%s [Err: %w]", _addr(b), lockHint(err), err)
 	}
 
+	// Record the pages as locked, so Unlock will accept them.
+	markLocked(b)
+
 	return nil
 }
 
@@ -49,22 +52,33 @@ func lockHint(err error) string {
 	return ""
 }
 
-// Unlock is a wrapper for VirtualUnlock. It fails with ERROR_NOT_LOCKED when any
-// page of b is not locked; the Unix platforms return nil in that case.
+// Unlock is a wrapper for VirtualUnlock.
 //
 // b must be a buffer from Alloc, or a range inside one that starts on a page
 // boundary. Anything else is refused: ErrNotAllocated for memory that Alloc did
 // not hand out or that has been freed, ErrUnaligned for a range that starts
 // mid-page. Unlock acts on whole pages, so a range that ends mid-page also covers
 // the rest of that page, which belongs to the same buffer.
+//
+// Every page of b must have been locked by Lock and not unlocked since.
+// Otherwise Unlock returns ErrNotLocked and unlocks nothing. Locks are not
+// counted: one Unlock undoes any number of Lock calls on the same pages.
 func Unlock(b []byte) error {
 	if err := _checkBuffer(b); err != nil {
 		return err
 	}
 
+	// Unlock only what Lock has locked. Every page of b must be on record as
+	// locked; otherwise nothing is unlocked.
+	if !isLocked(b) {
+		return errors.New(ErrNotLocked)
+	}
+
 	if err := windows.VirtualUnlock(uintptr(_getStartPtr(b)), uintptr(len(b))); err != nil {
 		return fmt.Errorf("<memcall> could not free lock on %s [Err: %w]", _addr(b), err)
 	}
+
+	markUnlocked(b)
 
 	return nil
 }
